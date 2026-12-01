@@ -3,7 +3,7 @@ import FinanceCore
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSToolbarDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var instanceGuard: SingleInstanceGuard?
     private var supervisor: BackendSupervisor?
     private var window: NSWindow?
@@ -258,11 +258,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // Restores size and position across launches. Cheap, and its absence is the
         // kind of thing that makes a webview app feel unfinished.
         window.setFrameAutosaveName("MainWindow")
-        let toolbar = NSToolbar(identifier: "FinanceNavigation")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
-        window.toolbar = toolbar
-        window.toolbarStyle = .unifiedCompact
         window.makeKeyAndOrderFront(nil)
         self.window = window
         NSApp.activate(ignoringOtherApps: true)
@@ -339,40 +334,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         alert.informativeText = text
         alert.addButton(withTitle: "OK")
         alert.beginSheetModal(for: window)
-    }
-
-    private let navigationItems: [(String, String, String)] = [
-        ("Dashboard", "house", "navigate:home"),
-        ("Net Worth", "chart.line.uptrend.xyaxis", "navigate:net-worth"),
-        ("Projects", "folder", "navigate:projects"),
-        ("Imports", "square.and.arrow.down", "open:imports"),
-        ("Settings", "gearshape", "open:settings")
-    ]
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
-    }
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        navigationItems.map { NSToolbarItem.Identifier($0.2) } + [.flexibleSpace, NSToolbarItem.Identifier("device-sync")]
-    }
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        let item = NSToolbarItem(itemIdentifier: identifier)
-        if identifier.rawValue == "device-sync" {
-            item.label = "Device Sync"
-            item.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: "Device sync status")
-            item.target = self; item.action = #selector(showDeviceSync(_:))
-            item.toolTip = "Review device sync status and preferences"
-            return item
-        }
-        guard let definition = navigationItems.first(where: { $0.2 == identifier.rawValue }) else { return nil }
-        item.label = definition.0
-        item.image = NSImage(systemSymbolName: definition.1, accessibilityDescription: definition.0)
-        item.target = self; item.action = #selector(dispatchToolbarCommand(_:))
-        item.toolTip = definition.0
-        return item
-    }
-    @objc private func dispatchToolbarCommand(_ item: NSToolbarItem) {
-        rootController?.activeWebController?.dispatch(command: item.itemIdentifier.rawValue)
     }
 
     // MARK: - View menu actions

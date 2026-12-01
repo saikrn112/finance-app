@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { api } from './api'
+import { api, type TransactionDrilldown } from './api'
 import { useFilterStore } from './store'
 
 const opts = { staleTime: 30_000 }
@@ -68,16 +68,21 @@ export function useSubscriptions() {
   return useQuery({ queryKey: ['subscriptions', displayCurrency], queryFn: () => api.getSubscriptions(displayCurrency), staleTime: 60_000 })
 }
 
-export function useTransactions() {
+export function useTransactions(drilldown?: TransactionDrilldown | null) {
   const { startDate, endDate, accounts, category, search, coreExpensesOnly, includeRentInCoreExpenses, displayCurrency } = useFilterStore()
+  const ledgerStart = drilldown?.startDate ?? startDate
+  const ledgerEnd = drilldown?.endDate ?? endDate
+  const ledgerCategory = drilldown ? drilldown.category : category
+  const ledgerCategories = drilldown?.categories?.length ? [...drilldown.categories].sort() : null
   const src = accountsKey(accounts)
   const cur = displayCurrency
   return useQuery({
-    queryKey: ['transactions', startDate, endDate, src, category, search, coreExpensesOnly, includeRentInCoreExpenses, cur],
+    queryKey: ['transactions', ledgerStart, ledgerEnd, src, ledgerCategory, ledgerCategories?.join('|') ?? '', search, coreExpensesOnly, includeRentInCoreExpenses, cur],
     queryFn: () => api.getTransactions({
-      start_date: startDate, end_date: endDate,
+      start_date: ledgerStart, end_date: ledgerEnd,
       ...(accounts ? { source: Array.from(accounts).join(',') } : {}),
-      ...(category ? { category } : {}),
+      ...(ledgerCategory ? { category: ledgerCategory } : {}),
+      ...(ledgerCategories ? { categories: ledgerCategories } : {}),
       ...(search ? { search } : {}),
       ...(coreExpensesOnly ? { core_expenses_only: '1', include_rent: includeRentInCoreExpenses ? '1' : '0' } : {}),
       currency: cur,

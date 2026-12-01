@@ -10,27 +10,21 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { api, type NetWorthSourceRow, type NetWorthTrackedHistory } from './api'
+import { api, type NetWorthTrackedHistory, type SidebarAccount } from './api'
 import { PeriodNav } from './PeriodNav'
+import { currentNetWorth } from './currentNetWorth'
+import { formatDisplayDate } from './timeZone'
 import { useFilterStore } from './store'
 import { formatAxisCurrency, formatCurrency } from './privacy'
 
-type GroupKey = 'bank_accounts' | 'cash_like' | 'brokerage' | 'retirement' | 'credit_cards'
 type VisibleGroupKey = 'bank_accounts' | 'brokerage' | 'retirement' | 'credit_cards'
-
-interface SnapshotSource {
-  source: string
-  source_key?: string
-  value: number | null
-  group?: string
-}
 
 interface Props {
   onBack: () => void
-  snapshotSources: SnapshotSource[]
+  accounts: SidebarAccount[]
+  accountsLoading: boolean
+  accountsError: string | null
 }
-
-type DisplaySourceRow = Omit<NetWorthSourceRow, 'group'> & { group: VisibleGroupKey; source_key?: string }
 
 const GROUP_META: Record<
   VisibleGroupKey,
@@ -62,29 +56,6 @@ const GROUP_META: Record<
   },
 }
 
-function classifySnapshotSource(_source: string, group?: string): VisibleGroupKey {
-  if (group === 'retirement') return 'retirement'
-  if (group === 'investment' || group === 'brokerage') return 'brokerage'
-  if (group === 'credit_card' || group === 'credit_cards') return 'credit_cards'
-  // Fallback for sources without a group provided
-  return 'bank_accounts'
-}
-
-function normalizeGroup(group: GroupKey, _source: string): VisibleGroupKey | null {
-  if (group === 'credit_cards') return null
-  if (group === 'cash_like') return 'bank_accounts'
-  if (group === 'brokerage') return 'brokerage'
-  if (group === 'retirement') return 'retirement'
-  return 'bank_accounts'
-}
-
-function formatShortDate(value: string) {
-  return new Date(`${value}T12:00:00`).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-  })
-}
-
 function buildFallbackPoints(startDate: string, endDate: string) {
   const points: NetWorthTrackedHistory['points'] = []
   const day = new Date(`${startDate}T12:00:00`)
@@ -105,7 +76,8 @@ function buildFallbackPoints(startDate: string, endDate: string) {
   return points
 }
 
-export function NetWorthPage({ onBack, snapshotSources }: Props) {
+export function NetWorthPage({ onBack, accounts, accountsLoading, accountsError }: Props) {
+  useFilterStore(state => state.displayTimeZone)
   const startDate = useFilterStore((state) => state.startDate)
   const endDate = useFilterStore((state) => state.endDate)
   const privacyMode = useFilterStore((state) => state.privacyMode)
@@ -119,22 +91,7 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
     staleTime: 60_000,
   })
 
-  const snapshotRows = useMemo<DisplaySourceRow[]>(
-    () =>
-      snapshotSources
-        .filter((item) => item.value !== null)
-        .map((item) => ({
-          key: item.source,
-          source_key: item.source_key || '',
-          label: item.source,
-          group: classifySnapshotSource(item.source, item.group),
-          current: item.value || 0,
-          history_mode: 'latest_only' as const,
-        }))
-        .sort((a, b) => Math.abs(b.current) - Math.abs(a.current)),
-    [snapshotSources],
-  )
-
+  const current = useMemo(() => currentNetWorth(accounts), [accounts])
   const allTrackedPoints = data?.points?.length ? data.points : buildFallbackPoints(startDate, endDate)
 
   const chartData = useMemo(() => {
@@ -150,31 +107,12 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
 
   const latestPoint = chartData[chartData.length - 1]
   const firstPoint = chartData[0]
-  const latestRows = useMemo<DisplaySourceRow[]>(
-    () => {
-      const apiRows: DisplaySourceRow[] = (data?.latest_sources || [])
-        .map((row) => {
-          const group = normalizeGroup(row.group as GroupKey, row.label)
-          return group ? { ...row, group } : null
-        })
-        .filter((row): row is DisplaySourceRow => row !== null)
-      const existingKeys = new Set(apiRows.map((row) => row.key))
-      const existingLabels = new Set(apiRows.map((row) => row.label))
-      const fallbackRows = snapshotRows.filter((row) => !existingKeys.has(row.key) && !existingKeys.has(row.source_key || '') && !existingLabels.has(row.label))
-      return [...apiRows, ...fallbackRows]
-        .sort((a, b) => {
-          const groupOrder: Record<string, number> = { bank_accounts: 0, credit_cards: 1, brokerage: 2, retirement: 3 }
-          const ga = groupOrder[a.group] ?? 99
-          const gb = groupOrder[b.group] ?? 99
-          if (ga !== gb) return ga - gb
-          return Math.abs(b.current) - Math.abs(a.current)
-        })
-    },
-    [data?.latest_sources, snapshotRows],
-  )
-
+  const latestRows = useMemo(() => [...current.rows].sort((a, b) => {
+    const order: Record<string, number> = { bank_accounts: 0, credit_cards: 1, brokerage: 2, retirement: 3 }
+    return order[a.group] - order[b.group] || Math.abs(b.current) - Math.abs(a.current)
+  }), [current])
   const changeOverRange = (latestPoint?.total || 0) - (firstPoint?.total || 0)
-  const latestOnlyCount = latestRows.filter((row) => row.history_mode === 'latest_only').length
+  const latestOnlyCount = (data?.latest_sources ?? []).filter(row => row.history_mode === 'latest_only').length
 
   const visibleGroups = (Object.keys(GROUP_META) as VisibleGroupKey[]).filter((key) => !hiddenGroups.has(key))
 
@@ -206,7 +144,7 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
               </span>
             </div>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Total balance with explicit coverage labels for historical series versus latest-only fallback sources.
+              Current balances match the sidebar total. Historical values below follow the selected date range.
             </p>
           </div>
           <div className="ml-auto">
@@ -214,22 +152,23 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
           </div>
         </div>
 
-        {isLoading ? <CardShell className="mb-6">Loading net worth history...</CardShell> : null}
+        {isLoading || accountsLoading ? <CardShell className="mb-6">Loading net worth history...</CardShell> : null}
         {error ? <CardShell className="mb-6 text-rose-400">Error loading net worth history: {String(error)}</CardShell> : null}
 
-        {!isLoading && !error ? (
+        {accountsError ? <CardShell className="mb-6 text-rose-400">Current balances could not load: {accountsError}</CardShell> : null}
+        {!isLoading && !accountsLoading && !error && !accountsError ? (
           <>
             <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
               <SummaryCard
                 icon={<Wallet size={15} />}
-                label="Latest Total"
-                value={fmt(latestPoint?.total || 0)}
-                meta="Bank accounts + investments + retirement - credit cards"
+                label="Current Net Worth"
+                value={fmt(current.totals.total)}
+                meta="Latest reported balances, including signed credit card liabilities"
                 tone="emerald"
               />
               <SummaryCard
                 icon={<LineChart size={15} />}
-                label="Range Change"
+                label="Historical Range Change"
                 value={`${changeOverRange >= 0 ? '+' : ''}${fmt(changeOverRange)}`}
                 meta={latestOnlyCount > 0 ? 'Latest-only sources stay flat until another sync lands' : 'All visible sources have historical coverage'}
                 tone={changeOverRange >= 0 ? 'emerald' : 'rose'}
@@ -237,28 +176,28 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
               <SummaryCard
                 icon={<Landmark size={15} />}
                 label="Bank Accounts"
-                value={fmt(latestPoint?.bank_accounts || 0)}
-                meta="Checking and savings balances"
+                value={fmt(current.totals.bank_accounts)}
+                meta="Latest reported checking and savings balances"
                 tone="blue"
               />
               <SummaryCard
                 icon={<Landmark size={15} />}
                 label="Investments"
-                value={fmt(latestPoint?.brokerage || 0)}
-                meta="Brokerage and investment balances"
+                value={fmt(current.totals.brokerage)}
+                meta="Latest reported investment balances"
                 tone="emerald"
               />
               <SummaryCard
                 icon={<Info size={15} />}
                 label="Retirement 401k"
-                value={fmt(latestPoint?.retirement || 0)}
-                meta={latestOnlyCount > 0 ? 'Flat until another sync lands' : 'Historical retirement coverage available'}
+                value={fmt(current.totals.retirement)}
+                meta="Latest reported retirement balances"
                 tone="amber"
               />
               <SummaryCard
                 icon={<Info size={15} />}
                 label="Credit Cards"
-                value={fmt(latestPoint?.credit_cards || 0)}
+                value={fmt(current.totals.credit_cards)}
                 meta="Liability balances"
                 tone="rose"
               />
@@ -268,7 +207,7 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-semibold">Net Worth History</h2>
-                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Bank accounts, investments, retirement, and credit cards are shown here. The chart uses separate lines so flat balances stay visually flat.</p>
+                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Recorded balance history through {endDate}. The latest sync can be newer than this cutoff; current balances are shown separately above and below.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {(Object.keys(GROUP_META) as VisibleGroupKey[]).map((group) => {
@@ -305,7 +244,7 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.18)" />
                     <XAxis
                       dataKey="date"
-                      tickFormatter={formatShortDate}
+                      tickFormatter={(value: string) => formatDisplayDate(value)}
                       minTickGap={32}
                       tick={{ fontSize: 12, fill: '#94a3b8' }}
                     />
@@ -337,9 +276,9 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
               <section className="app-surface rounded-lg p-5 dark:border-slate-800 dark:bg-slate-950">
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-lg font-semibold">Latest Source Breakdown</h2>
+                    <h2 className="text-lg font-semibold">Current Account Balances</h2>
                     <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                      Largest balances first.
+                      Same accounts and values as the sidebar total. Tracked ledger amounts are shown separately for banks and cards.
                     </p>
                   </div>
                   <span className="rounded-full bg-slate-200 px-2.5 py-1 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -352,12 +291,13 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
                       <tr className="border-b text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800">
                         <th className="pb-3 pr-4">Source</th>
                         <th className="pb-3 pr-4">Group</th>
-                        <th className="pb-3 text-right">Current</th>
+                        <th className="pb-3 text-right">Reported current</th>
+                        <th className="pb-3 pl-4 text-right">Tracked ledger</th>
                       </tr>
                     </thead>
                     <tbody>
                       {latestRows.map((row) => {
-                        const meta = GROUP_META[row.group]
+                        const meta = GROUP_META[row.group as VisibleGroupKey]
                         return (
                           <tr key={row.key} className="border-b dark:border-slate-800">
                             <td className="py-3 pr-4 font-medium">{row.label}</td>
@@ -366,11 +306,20 @@ export function NetWorthPage({ onBack, snapshotSources }: Props) {
                             </td>
                             <td className={`py-3 text-right font-semibold ${row.current >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-400'}`}>
                               {formatCurrency(row.current, privacyMode, { currency: displayCurrency })}
+                              <div className="text-[10px] font-normal text-[var(--text-muted)]">{row.reported ? (row.asOf ? `As of ${formatDisplayDate(row.asOf)}` : 'Latest reported balance') : 'Tracked only · no reported balance'}</div>
                             </td>
+                            <td className="py-3 pl-4 text-right tabular-nums text-[var(--text-muted)]">{row.tracked === null ? '—' : fmt(row.tracked)}</td>
                           </tr>
                         )
                       })}
                     </tbody>
+                    <tfoot>
+                      <tr className="border-t border-[var(--border-default)] font-semibold">
+                        <th colSpan={2} className="py-3 text-left">Total net worth</th>
+                        <td className="py-3 text-right tabular-nums">{fmt(current.totals.total)}</td>
+                        <td className="py-3 pl-4 text-right text-[var(--text-muted)]">—</td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               </section>

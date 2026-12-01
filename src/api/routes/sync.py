@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Query, UploadFile, File, Form, HTTPException
 from sqlalchemy.orm import Session
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import tempfile
 import os
 import json
@@ -968,6 +968,7 @@ def _build_sidebar_accounts(db: Session, target_currency: str = "USD") -> list[d
                 "group": account_group,
                 "connection_state": connection_state,
                 "balance": round(balance, 2) if balance is not None else None,
+                "balance_observed_at": value_row.created_at.replace(tzinfo=timezone.utc).isoformat() if value_row and value_row.created_at and value_row.provenance == "account_snapshot" else None,
                 "ledger_balance": round(ledger_balance, 2) if ledger_balance is not None else None,
                 "snapshot_balance": snapshot_balance,
                 "currency": target_currency,
@@ -1011,6 +1012,7 @@ def _build_sidebar_accounts(db: Session, target_currency: str = "USD") -> list[d
             "ledger_balance": round(float(ledger), 2) if ledger is not None else None,
             "ledger_balance_at_snapshot": round(float(ledger_at_snapshot), 2) if ledger_at_snapshot is not None else None,
             "balance_as_of": value.SourceBalanceHistory.date.isoformat() if value else None,
+            "balance_observed_at": value.SourceBalanceHistory.created_at.replace(tzinfo=timezone.utc).isoformat() if value and value.SourceBalanceHistory.created_at and value.SourceBalanceHistory.provenance == "account_snapshot" else None,
             "currency": target_currency, "filter_source": f"account:{account.id}",
             "last_synced": account.last_seen_at.isoformat(),
             "icon_url": plugin.icon_url if plugin else "",
@@ -1068,7 +1070,7 @@ def _add_freshness(db: Session, rows: list[dict]) -> None:
             continue
 
     def iso(value):
-        return value.isoformat() if value else None
+        return (value.replace(tzinfo=timezone.utc).isoformat() if isinstance(value, datetime) else value.isoformat()) if value else None
 
     for row in rows:
         if row.get("connection_state") == "plaid":

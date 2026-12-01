@@ -102,7 +102,7 @@ class TestServeCommand:
             result = runner.invoke(cli, ["serve"])
             mock_run.assert_called_once()
             call_args = mock_run.call_args
-            assert call_args.kwargs["host"] == "0.0.0.0"
+            assert call_args.kwargs["host"] == "127.0.0.1"
             assert call_args.kwargs["port"] == 8000
 
     def test_serve_custom_port(self):

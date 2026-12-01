@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react'
+import { Fragment, useEffect, useState, useMemo, useRef } from 'react'
 import { useQueryClient, useQuery } from '@tanstack/react-query'
 import { useFilterStore } from './store'
 import { useSummary, useByCategory, useByMerchant, useSubscriptions, useTransactions, useYearlyTrends } from './hooks'
@@ -16,8 +16,11 @@ import { UncategorizedPage } from './UncategorizedPage'
 import { Ledger } from './Ledger'
 import { PeriodNav } from './PeriodNav'
 import { FlowChart } from './FlowChart'
+import { FlowTrendsChart } from './FlowTrendsChart'
+import { CategoryTrends, isCoreCategory } from './CategoryTrends'
 import { getCategoryColor, CATEGORY_COLORS, CATEGORY_ORDER } from './colors'
-import { api } from './api'
+import { tableFilterLabel } from './tableFilterLabels'
+import { api, type TransactionDrilldown } from './api'
 import { GETTING_STARTED_DONE_KEY } from './AppTour'
 import { AppTour } from './AppTour'
 import { OnboardingGate } from './OnboardingGate'
@@ -25,7 +28,7 @@ import { DeviceSyncBanner } from './DeviceSyncBanner'
 import { formatCurrency } from './privacy'
 import { SUPPORTED_CURRENCIES } from './currency'
 import { installCommandBus, registerCommands } from './commandBus'
-import { X } from 'lucide-react'
+import { ArrowLeft, X } from 'lucide-react'
 
 type DashboardView = 'dashboard' | 'recurring' | 'projects' | 'investments' | 'retirement' | 'payroll' | 'net-worth' | 'uncategorized'
 const SIDEBAR_COLLAPSED_WIDTH = 52
@@ -81,7 +84,11 @@ function hrefForView(view: DashboardView, investmentSource?: string | null, reti
 }
 
 export function Dashboard() {
+  const stickyFiltersRef = useRef<HTMLDivElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [ledgerDrilldown, setLedgerDrilldown] = useState<(TransactionDrilldown & { scopeKey: string }) | null>(null)
+  const [categoryTrendsOpen, setCategoryTrendsOpen] = useState(false)
+  const [chartView, setChartView] = useState<'flow' | 'blend'>('blend')
   const [activeView, setActiveView] = useState<DashboardView>(() => viewFromHash(window.location.hash))
   const [showImports, setShowImports] = useState(false)
   const [showFeedback, setShowFeedback] = useState(false)
@@ -92,10 +99,30 @@ export function Dashboard() {
   const [selectedInvestmentSource, setSelectedInvestmentSource] = useState<string | null>(() => investmentSourceFromUrl())
   const [selectedRetirementSource, setSelectedRetirementSource] = useState<string | null>(() => retirementSourceFromUrl())
   const { category, setCategory, setSearch, accounts, toggleAccount, setAccounts, setGranularity, clearFilters, privacyMode, coreExpensesOnly, setCoreExpensesOnly, includeRentInCoreExpenses, setIncludeRentInCoreExpenses, displayCurrency, setDisplayCurrency, dark, toggleDark } = useFilterStore()
+  const { startDate, endDate, granularity, filterHistory, backFilters, resetFilters, updateFilterSelection, ledgerFilters, setLedgerFilters, chartCategories, setChartCategories } = useFilterStore()
   const search = useFilterStore(s => s.search)
   const togglePrivacyMode = useFilterStore(s => s.togglePrivacyMode)
   const setDark = useFilterStore(s => s.setDark)
   const fmt = (n: number) => formatCurrency(n, privacyMode, { currency: displayCurrency })
+
+  const chartScopeKey = JSON.stringify([startDate, endDate, accounts ? [...accounts].sort() : null, category, search, coreExpensesOnly, includeRentInCoreExpenses, displayCurrency])
+  const activePeriodDrilldown = ledgerDrilldown?.scopeKey === chartScopeKey ? ledgerDrilldown : null
+  const activeLedgerDrilldown = activePeriodDrilldown ?? (chartCategories ? { startDate, endDate, category, categories: chartCategories } : null)
+  useEffect(() => {
+    if (ledgerDrilldown && ledgerDrilldown.scopeKey !== chartScopeKey) setLedgerDrilldown(null)
+  }, [ledgerDrilldown, chartScopeKey])
+  const focusedChartCategories = chartCategories ?? activeLedgerDrilldown?.categories ?? (activeLedgerDrilldown?.category ? [activeLedgerDrilldown.category.split('/')[0]] : null)
+  const drillIntoLedger = (selection: TransactionDrilldown | null) => {
+    setChartCategories(selection?.categories ?? null)
+    setLedgerDrilldown(selection && (selection.startDate !== startDate || selection.endDate !== endDate || selection.category !== category) ? { ...selection, scopeKey: chartScopeKey } : null)
+  }
+  const clearTransactionSelection = () => { setLedgerDrilldown(null); setChartCategories(null) }
+  const handleFilterBack = () => {
+    const previous = filterHistory.at(-1)
+    if (previous && JSON.stringify(previous.ledgerFilters) !== JSON.stringify(ledgerFilters)) backFilters()
+    else if (activePeriodDrilldown) setLedgerDrilldown(null)
+    else backFilters()
+  }
 
   const queryClient = useQueryClient()
   const { data: summary } = useSummary()
@@ -103,8 +130,8 @@ export function Dashboard() {
   const { data: merchants } = useByMerchant()
   const { data: yearlyTrends } = useYearlyTrends()
   const { data: subscriptions } = useSubscriptions()
-  const { data: txnData } = useTransactions()
-  const { data: sidebarAccountsData } = useQuery({
+  const { data: txnData } = useTransactions(activeLedgerDrilldown)
+  const { data: sidebarAccountsData, isPending: accountsLoading, error: accountsError } = useQuery({
     queryKey: ['sidebar-accounts', displayCurrency],
     queryFn: () => api.getSidebarAccounts(displayCurrency),
     staleTime: 60_000,
@@ -127,6 +154,17 @@ export function Dashboard() {
 
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean | null>(null)
 
+  useEffect(() => {
+    const header = stickyFiltersRef.current
+    if (!header) return
+    const update = () => document.documentElement.style.setProperty('--dashboard-header-height', `${header.getBoundingClientRect().height}px`)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(header)
+    return () => { observer.disconnect(); document.documentElement.style.removeProperty('--dashboard-header-height') }
+  }, [activeView])
+
+
   const sidebarAccounts = sidebarAccountsData?.accounts || []
   const exchangeRates = sidebarAccountsData?.exchange_rates || []
   const filterableAccounts = useMemo(
@@ -135,13 +173,6 @@ export function Dashboard() {
       sidebarAccounts.filter((account) => account.filter_source)
         .map((account) => [account.filter_source, account]),
     ).values()),
-    [sidebarAccounts],
-  )
-  const snapshotSources = useMemo(
-    () =>
-      sidebarAccounts
-        .filter((account) => account.balance !== null && account.ledger_balance === null)
-        .map((account) => ({ source: account.source, source_key: account.account_key || account.source_key, value: account.balance, group: account.group })),
     [sidebarAccounts],
   )
 
@@ -234,8 +265,7 @@ export function Dashboard() {
   const handleShowHome = () => navigateToView('dashboard')
   const handleToggleCoreExpensesFocus = () => {
     const next = !coreExpensesOnly
-    if (next) setCategory(null)
-    setCoreExpensesOnly(next)
+    updateFilterSelection({ coreExpensesOnly: next, ...(next ? { category: null } : {}) })
   }
   const handleShowNetWorth = () => {
     setGranularity('alltime')
@@ -311,12 +341,12 @@ export function Dashboard() {
   })
 
   const allCats = useMemo(() => {
-    const map = new Map(Object.keys(CATEGORY_COLORS).map(c => [c, 0]))
+    const map = new Map([...new Set([...CATEGORY_ORDER, ...Object.keys(CATEGORY_COLORS)])].map(c => [c, 0]))
     categories?.forEach((c: any) => map.set(c.category, c.total))
     return Array.from(map.entries()).map(([category, total]) => ({ category, total }))
       .sort((a, b) => {
         const ai = CATEGORY_ORDER.indexOf(a.category), bi = CATEGORY_ORDER.indexOf(b.category)
-        return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
+        return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi) || a.category.localeCompare(b.category)
       })
   }, [categories])
   const maxCatAbs = allCats.length ? Math.max(...allCats.map(c => Math.abs(c.total)), 1) : 1
@@ -344,7 +374,7 @@ export function Dashboard() {
     />
   )
   else if (activeView === 'payroll') content = <PayslipPage onBack={handleBackToDashboard} />
-  else if (activeView === 'net-worth') content = <NetWorthPage onBack={handleBackToDashboard} snapshotSources={snapshotSources} />
+  else if (activeView === 'net-worth') content = <NetWorthPage onBack={handleBackToDashboard} accounts={sidebarAccounts} accountsLoading={accountsLoading} accountsError={accountsError?.message ?? null} />
   else if (activeView === 'uncategorized') content = <UncategorizedPage onBack={handleBackToDashboard} />
   else content = (
     <>
@@ -353,10 +383,11 @@ export function Dashboard() {
           Demo mode is active. The app is using isolated sample data.
         </div>
       )}
+      <div ref={stickyFiltersRef} data-sticky-dashboard-header className="sticky top-0 z-30 -mx-4 -mt-4 px-4 pt-4 pb-3 mb-5 border-b border-[var(--border-default)] shadow-sm" style={{ background: 'var(--surface-page)' }}>
       {/* Global Filters. data-app-toolbar lets the macOS shell lift this row into the
           window's title bar area, the way a Mac app's toolbar sits beside the traffic
           lights rather than below them. */}
-      <div data-app-toolbar className="flex items-center gap-3 mb-5 flex-wrap">
+      <div data-app-toolbar className="flex items-center gap-3 mb-3 flex-wrap">
         <select value={accounts ? Array.from(accounts).join(',') : ''} onChange={e => setAccounts(e.target.value ? new Set([e.target.value]) : null)}
           className="app-input text-xs rounded px-2 py-1.5">
           <option value="">All Accounts</option>
@@ -385,73 +416,69 @@ export function Dashboard() {
         </select>
         <PeriodNav />
       </div>
-      {coreExpensesOnly ? (
-        <div className="mb-4 flex items-center gap-2 text-xs">
-          <span className="app-badge-positive rounded-full px-2.5 py-1">
-            Core Expenses only{includeRentInCoreExpenses ? ' · rent included' : ' · rent excluded'}
-          </span>
-          <button
-            type="button"
-            onClick={() => setCoreExpensesOnly(false)}
-            className="inline-flex items-center gap-1 rounded-full border px-2 py-1 app-hover"
-            style={{ borderColor: 'var(--border-default)', color: 'var(--text-muted)' }}
-          >
-            <X size={12} />
-            Clear
-          </button>
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs" aria-label="Dashboard filters">
+        <button disabled={!activeLedgerDrilldown && !filterHistory.length} onClick={handleFilterBack} className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] px-2.5 py-1 app-hover disabled:opacity-40 disabled:cursor-default" title="Restore the previous dashboard or table filters"><ArrowLeft size={13} />Back</button>
+        <span className="text-slate-500">Show</span>
+        <div className="flex rounded-md border border-[var(--border-default)] p-0.5" role="group" aria-label="Expense scope">
+          <button aria-pressed={!coreExpensesOnly} onClick={() => setCoreExpensesOnly(false)} className={`rounded px-2.5 py-1 app-hover ${!coreExpensesOnly ? 'app-selected' : ''}`}>All transactions</button>
+          <button aria-pressed={coreExpensesOnly} onClick={() => { if (!coreExpensesOnly) handleToggleCoreExpensesFocus() }} className={`rounded px-2.5 py-1 app-hover ${coreExpensesOnly ? 'app-selected' : ''}`}>Core expenses only</button>
         </div>
-      ) : null}
+        <label className="flex items-center gap-1.5 cursor-pointer px-2"><input type="checkbox" checked={includeRentInCoreExpenses} onChange={e => setIncludeRentInCoreExpenses(e.target.checked)} />Include rent in core expenses</label>
+        {category && <button aria-label="Remove category filter" onClick={() => setCategory(null)} className="app-selected inline-flex items-center gap-1 rounded-full px-2.5 py-1">Category: {category}<X size={12} /></button>}
+        {accounts && <button aria-label="Remove account filter" onClick={() => setAccounts(null)} className="app-selected inline-flex items-center gap-1 rounded-full px-2.5 py-1">Accounts: {[...accounts].map(source => filterableAccounts.find(a => a.filter_source === source)?.source || source).join(', ')}<X size={12} /></button>}
+        {search && <button aria-label="Remove transaction search" onClick={() => setSearch('')} className="app-selected inline-flex items-center gap-1 rounded-full px-2.5 py-1">Transaction search: {search}<X size={12} /></button>}
+        {granularity !== 'alltime' && <button aria-label="Remove date filter and show all time" onClick={() => setGranularity('alltime')} className="app-selected inline-flex items-center gap-1 rounded-full px-2.5 py-1">Overview: {startDate} – {endDate}<X size={12} /></button>}
+        {Object.entries(ledgerFilters).map(([column, model]) => <button key={column} aria-label={`Remove table ${column} filter`} onClick={() => { const next = { ...ledgerFilters }; delete next[column]; setLedgerFilters(next) }} className="app-selected inline-flex items-center gap-1 rounded-full px-2.5 py-1">{tableFilterLabel(column, model)}<X size={12} /></button>)}
+        {activeLedgerDrilldown && <button aria-label="Clear transaction selection" title="Clear the transaction selection and keep the overview range" onClick={clearTransactionSelection} className="inline-flex items-center gap-1 rounded-full border border-[var(--text-primary)] px-2.5 py-1 font-medium">Transactions: {activeLedgerDrilldown.startDate} – {activeLedgerDrilldown.endDate}{activeLedgerDrilldown.categories?.length ? ` · ${activeLedgerDrilldown.categories.join(', ')}` : activeLedgerDrilldown.category ? ` · ${activeLedgerDrilldown.category}` : ''}<X size={12} /></button>}
+        <button onClick={() => { setLedgerDrilldown(null); resetFilters() }} className="ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-default)] px-2.5 py-1 app-hover" title="Show all dates, accounts and categories; clear search and core-only focus"><X size={12} />Clear filters</button>
+      </div>
+
+      </div>
 
     {/* Pulse: Summary Cards */}
     <div className="grid grid-cols-5 gap-3 mb-5">
       <Card label="Inflow" value={fmt(filteredSummary.income)} color="var(--color-positive)" />
       <Card label="Outflow" value={fmt(filteredSummary.spending)} />
-      <Card
-        label="Core Expenses"
-        value={fmt(filteredSummary.coreSpending)}
-        active={coreExpensesOnly}
-        onClick={handleToggleCoreExpensesFocus}
-        action={(
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation()
-              setIncludeRentInCoreExpenses(!includeRentInCoreExpenses)
-            }}
-            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-              includeRentInCoreExpenses
-                ? 'app-badge-positive border-[var(--color-positive)]'
-                : 'app-hover'
-            }`}
-            style={!includeRentInCoreExpenses ? { borderColor: 'var(--border-default)', color: 'var(--text-muted)' } : undefined}
-            aria-pressed={includeRentInCoreExpenses}
-            title={includeRentInCoreExpenses ? 'Include rent in core expenses' : 'Exclude rent from core expenses'}
-          >
-            Rent
-          </button>
-        )}
-      />
+      <Card label={`Core Expenses · ${includeRentInCoreExpenses ? 'with rent' : 'without rent'}`} value={fmt(filteredSummary.coreSpending)} />
       <Card label="Recurring" value={`${fmt(summary?.subscriptions_monthly ?? 0)}/mo`} />
       <Card label="Net Flow" value={fmt(filteredSummary.net)} color={filteredSummary.net >= 0 ? 'var(--color-positive)' : 'var(--color-negative)'} />
     </div>
 
     {/* Flow Chart */}
-    <div data-tour="tour-main-chart" className="app-surface rounded-lg p-4 shadow-sm mb-5">
+    <div id="dashboard-main-chart" style={{ scrollMarginTop: 'calc(var(--dashboard-header-height, 0px) + 16px)' }} data-tour="tour-main-chart" className="app-surface rounded-lg p-4 shadow-sm mb-5 scroll-mt-4">
+      <div className="flex items-center justify-between mb-3 gap-3">
+        <h2 className="text-sm font-semibold">{category || 'All categories'}</h2>
+        <div className="flex rounded-md border border-[var(--border-default)] p-0.5 text-xs" role="group" aria-label="Chart view">
+          {(['flow', 'blend'] as const).map(view => <button key={view} aria-pressed={chartView === view} onClick={() => setChartView(view)} className={`px-3 py-1 rounded app-hover ${chartView === view ? 'app-selected' : ''}`}>{view === 'flow' ? 'I/O flow' : 'Flow + trends'}</button>)}
+        </div>
+      </div>
+      {chartView === 'blend' ? <FlowTrendsChart transactionPeriod={activeLedgerDrilldown && (activeLedgerDrilldown.startDate !== startDate || activeLedgerDrilldown.endDate !== endDate) ? activeLedgerDrilldown : null} focusedCategories={focusedChartCategories} onDrillDown={drillIntoLedger} categoryOrder={[...allCats.filter(c => !isCoreCategory(c.category, includeRentInCoreExpenses)), ...allCats.filter(c => isCoreCategory(c.category, includeRentInCoreExpenses))].map(c => c.category)} /> : <>
+
       {yearlyTrends?.length ? (
         <FlowChart data={yearlyTrends} dark={dark} />
       ) : (
         <p className="text-slate-500 h-[220px] flex items-center justify-center text-sm">No trend data</p>
       )}
+      </>}
     </div>
+
+    <CategoryTrends open={categoryTrendsOpen} onToggle={() => setCategoryTrendsOpen(!categoryTrendsOpen)} />
 
     {/* Breakdown Row */}
     <div className="grid grid-cols-3 gap-4 mb-5">
       {/* By Category - Diverging bars */}
       <div className="app-surface rounded-lg p-4 shadow-sm">
-        <h2 className="font-semibold text-sm mb-3">By Category</h2>
+        <div className="flex justify-between items-center gap-2 mb-3">
+          <h2 className="font-semibold text-sm">By Category</h2>
+        </div>
         {allCats.length > 0 ? (
           <div className="space-y-1.5">
-            {allCats.map((c: any) => {
+            {[
+              { title: 'Outside core expenses', items: allCats.filter(c => !isCoreCategory(c.category, includeRentInCoreExpenses)) },
+              { title: 'Core expenses', items: allCats.filter(c => isCoreCategory(c.category, includeRentInCoreExpenses)) },
+            ].filter(group => group.items.length > 0).map(group => <Fragment key={group.title}>
+              <h3 className="text-[10px] font-medium uppercase tracking-wide text-slate-500 pt-3 pb-1 border-b border-[var(--border-default)]">{group.title}</h3>
+              {group.items.map((c: any) => {
               const isIncome = c.total > 0
               const pct = (Math.abs(c.total) / maxCatAbs) * 50
               return (
@@ -475,7 +502,8 @@ export function Dashboard() {
                   <div className="w-20 text-xs text-right">{fmt(c.total)}</div>
                 </div>
               )
-            })}
+              })}
+            </Fragment>)}
           </div>
         ) : <p className="text-slate-500 text-sm">No data</p>}
       </div>
@@ -514,8 +542,8 @@ export function Dashboard() {
       </div>
     </div>
 
-    <div className="app-surface rounded-lg p-4 shadow-sm">
-      <Ledger transactions={txnData?.transactions || []} />
+    <div id="dashboard-ledger" style={{ scrollMarginTop: 'calc(var(--dashboard-header-height, 0px) + 16px)' }} className="app-surface rounded-lg p-4 shadow-sm scroll-mt-4">
+      <Ledger transactions={txnData?.transactions || []} showFilterControls={false} />
     </div>
     </>
   )

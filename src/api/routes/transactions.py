@@ -6,7 +6,7 @@ from typing import Optional
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, desc, func, literal
+from sqlalchemy import and_, or_, desc, func, literal
 from datetime import date, timedelta
 
 from src.models import get_db, Transaction, TransactionProject, Project, ExchangeRate
@@ -256,6 +256,7 @@ def list_transactions(
     offset: int = 0,
     limit: int = 10000,
     category: Optional[str] = None,
+    categories: Optional[list[str]] = Query(default=None),
     source: Optional[str] = None,
     range: Optional[str] = None,
     start_date: Optional[date] = None,
@@ -283,6 +284,12 @@ def list_transactions(
 
     if category:
         query = query.filter(Transaction.category.like(f"{category}%"))
+    if categories:
+        normalized_category = func.coalesce(Transaction.category, "Uncategorized")
+        query = query.filter(or_(*[
+            or_(normalized_category == name, normalized_category.startswith(name + "/", autoescape=True))
+            for name in set(categories)
+        ]))
     if search:
         query = query.filter(
             (Transaction.merchant_clean.ilike(f"%{search}%")) | (Transaction.merchant_raw.ilike(f"%{search}%"))

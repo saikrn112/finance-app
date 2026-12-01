@@ -108,7 +108,7 @@ def import_csv(file_path: str, source: str, dry_run: bool):
 
 
 @cli.command()
-@click.option("--host", default="0.0.0.0")
+@click.option("--host", default="127.0.0.1")
 @click.option("--port", default=8000)
 @click.option("--reload/--no-reload", default=True, help="Auto-reload on code changes")
 @click.option("--demo/--live", default=False, help="Use isolated seeded demo data")
@@ -118,7 +118,7 @@ def serve(host: str, port: int, reload: bool, demo: bool):
 
 
 @cli.command()
-@click.option("--host", default="0.0.0.0")
+@click.option("--host", default="127.0.0.1")
 @click.option("--port", default=8001)
 @click.option("--reload/--no-reload", default=True, help="Auto-reload on code changes")
 def demo(host: str, port: int, reload: bool):

@@ -13,7 +13,7 @@ class TestSettings:
     def test_default_values(self):
         settings = Settings()
         assert settings.plaid.environment == "sandbox"
-        assert settings.server.host == "0.0.0.0"
+        assert settings.server.host == "127.0.0.1"
         assert settings.server.port == 8000
         assert settings.database.path == "data/runtime/prod/finances.db"
 
@@ -131,7 +131,7 @@ class TestServerConfig:
 
     def test_default_values(self):
         config = ServerConfig()
-        assert config.host == "0.0.0.0"
+        assert config.host == "127.0.0.1"
         assert config.port == 8000
 
     def test_custom_values(self):

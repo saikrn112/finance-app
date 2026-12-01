@@ -12,6 +12,7 @@ import { getGridTheme } from './gridTheme'
 import { api } from './api'
 import type { ProjectDetail, Transaction, TransactionCategoryOption } from './api'
 import { formatCurrency } from './privacy'
+import { invalidateTransactionViews } from './financeQueries'
 
 ModuleRegistry.registerModules([AllCommunityModule])
 
@@ -153,6 +154,7 @@ export function Ledger({
   transactions,
   title = 'Transactions',
   useGlobalFilters = true,
+  showFilterControls = true,
   helperText,
   projectId,
   members,
@@ -160,11 +162,17 @@ export function Ledger({
   transactions: Transaction[]
   title?: string
   useGlobalFilters?: boolean
+  showFilterControls?: boolean
   helperText?: string
   projectId?: string
   members?: { id: string; name: string; color: string }[]
 }) {
   const gridRef = useRef<AgGridReact>(null)
+  const ledgerFilters = useFilterStore(s => s.ledgerFilters)
+  const sharedTableFilters = useGlobalFilters && !projectId
+  useEffect(() => {
+    if (sharedTableFilters) gridRef.current?.api?.setFilterModel(ledgerFilters)
+  }, [ledgerFilters, sharedTableFilters])
   const storeSearch = useFilterStore(s => s.search)
   const setStoreSearch = useFilterStore(s => s.setSearch)
   const storeCategory = useFilterStore(s => s.category) || ''
@@ -343,15 +351,7 @@ export function Ledger({
     })
   }, [qc])
 
-  const invalidateAnalytics = useCallback(() => {
-    qc.invalidateQueries({ queryKey: ['transactions'] })
-    qc.invalidateQueries({ queryKey: ['summary'] })
-    qc.invalidateQueries({ queryKey: ['by-category'] })
-    qc.invalidateQueries({ queryKey: ['by-merchant'] })
-    qc.invalidateQueries({ queryKey: ['all-trends'] })
-    qc.invalidateQueries({ queryKey: ['project'] })
-    qc.invalidateQueries({ queryKey: ['projects'] })
-  }, [qc])
+  const invalidateAnalytics = useCallback(() => invalidateTransactionViews(qc), [qc])
 
   const openCategoryEditor = useCallback((txn: Transaction, anchor: DOMRect) => {
     const { topCategory, subcategory } = splitCategory(txn.category)
@@ -373,7 +373,7 @@ export function Ledger({
       const updated = await api.updateTransaction(categoryEditor.txnId, { category: nextCategory }, displayCurrency)
       updateTransactionCaches(updated)
       setCategoryEditor(null)
-      invalidateAnalytics()
+      await invalidateAnalytics()
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to update category'
       setCategoryEditor((current) => (current ? { ...current, saving: false, error: message } : current))
@@ -824,7 +824,7 @@ export function Ledger({
     { field: 'category', headerName: 'Category', flex: 1,
       cellRenderer: EditableCategoryCell,
       valueGetter: (p: any) => (p.data.category || 'Uncategorized').split('/')[0] },
-    { headerName: 'Sub', flex: 1,
+    { colId: 'subcategory', headerName: 'Sub', flex: 1,
       cellRenderer: EditableSubcategoryCell,
       valueGetter: (p: any) => (p.data.category || '').split('/')[1] || '—' },
     { field: 'source', headerName: 'Account', width: projectId ? 110 : 150 },
@@ -864,6 +864,7 @@ export function Ledger({
 
   const defaultColDef = useMemo(() => ({
     sortable: true,
+    cellDataType: false,
     resizable: false,
     filter: true,
     sortingOrder: DEFAULT_SORTING_ORDER,
@@ -908,7 +909,7 @@ export function Ledger({
           <h2 className="font-semibold">{title} ({filtered.length})</h2>
           {helperText ? <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{helperText}</span> : null}
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
+        {showFilterControls && <div className="flex items-center gap-2 flex-wrap">
           <select value={catFilter} onChange={e => setCatFilter(e.target.value)}
             className="app-input px-2 py-1.5 text-xs rounded">
             <option value="">All Categories</option>
@@ -926,7 +927,7 @@ export function Ledger({
             <button onClick={() => { setGlobalSearch(''); setCatFilter(''); setAcctFilter(''); setSplitFilterIds([]) }}
               className="text-xs text-blue-500 hover:underline">Clear</button>
           )}
-        </div>
+        </div>}
       </div>
       <div style={{ width: '100%', height: gridHeight }}>
         <AgGridReact
@@ -935,6 +936,14 @@ export function Ledger({
           rowData={filtered}
           columnDefs={colDefs}
           defaultColDef={defaultColDef}
+          onGridReady={event => {
+            if (sharedTableFilters) event.api.setFilterModel(useFilterStore.getState().ledgerFilters)
+          }}
+          onFilterChanged={event => {
+            if (sharedTableFilters && event.source !== 'api') {
+              useFilterStore.getState().setLedgerFilters(event.api.getFilterModel())
+            }
+          }}
           {...(projectId ? { domLayout: 'autoHeight' as const } : {})}
           pagination={true}
           paginationPageSize={200}

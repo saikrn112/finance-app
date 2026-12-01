@@ -95,7 +95,8 @@ const CATEGORY_FAMILY: Record<string, { family: Family; step: number }> = {
 const CATEGORY_ORDER: string[] = [
   'Salary', 'Investment', 'Remittance', 'Loan', 'Rent',
   'Dining', 'Groceries', 'Transportation', 'Health', 'Shopping',
-  'Subscriptions', 'Personal', 'Tax', 'Uncategorized',
+  'Subscriptions', 'Personal', 'Tax', 'Uncategorized', 'Credit Card',
+  'Government', 'Utilities',
 ]
 
 export { CATEGORY_ORDER }

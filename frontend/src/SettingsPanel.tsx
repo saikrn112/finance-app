@@ -5,6 +5,7 @@ import { GETTING_STARTED_DASHBOARD_KEY, GETTING_STARTED_DONE_KEY } from './Getti
 import { DeviceSyncPanel } from './DeviceSyncPanel'
 import { PlaidLinkButton } from './PlaidLink'
 import { SUPPORTED_CURRENCIES } from './currency'
+import { resolveTimeZone } from './timeZone'
 import { useFilterStore } from './store'
 
 interface SettingsData {
@@ -340,6 +341,12 @@ export function SettingsPanel({ open, onClose, onDataChange }: {
           <p className="text-sm">Total transactions: <span className="font-medium">{data?.stats.total_transactions ?? 0}</span></p>
         </div>
 
+        <div className="mb-6">
+          <h3 className="font-medium mb-2">Display timezone</h3>
+          <p className="mb-3 text-sm text-gray-500 dark:text-gray-400">Used for sync and balance timestamps. Statement and transaction dates stay as reported.</p>
+          <TimeZoneSelector />
+        </div>
+
         {/* Normalizing Currency */}
         <div className="mb-6">
           <h3 className="font-medium mb-2">Normalizing Currency</h3>
@@ -631,6 +638,17 @@ export function SettingsPanel({ open, onClose, onDataChange }: {
       )}
     </div>
   )
+}
+
+function TimeZoneSelector() {
+  const value = useFilterStore(s => s.displayTimeZone)
+  const setValue = useFilterStore(s => s.setDisplayTimeZone)
+  const supported = (Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') ?? ['America/Los_Angeles', 'America/New_York', 'Asia/Kolkata', 'Europe/London']
+  const zones = [...new Set(['UTC', 'America/Los_Angeles', ...supported])]
+  return <select aria-label="Display timezone" value={value} onChange={event => setValue(event.target.value)} className="app-input rounded px-3 py-1.5 text-sm">
+    <option value="system">System default ({resolveTimeZone('system')})</option>
+    {zones.map(zone => <option key={zone} value={zone}>{zone === 'America/Los_Angeles' ? 'Pacific Time — Los Angeles (PST/PDT)' : zone.replaceAll('_', ' ')}</option>)}
+  </select>
 }
 
 function DisplayCurrencySelector() {

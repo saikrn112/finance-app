@@ -7,8 +7,8 @@ services:
       - .:/app
       - ${FINANCE_APP_HOST_DATA_DIR:-./data}:/app/data
     ports:
-      - "${FINANCE_APP_HOST_API_PORT:-8000}:${FINANCE_APP_PORT:-8000}"   # Backend API
-      - "${FINANCE_APP_HOST_WEB_PORT:-5173}:${VITE_PORT:-5173}"   # Vite dev server
+      - "127.0.0.1:${FINANCE_APP_HOST_API_PORT:-8000}:${FINANCE_APP_PORT:-8000}"   # Backend API
+      - "127.0.0.1:${FINANCE_APP_HOST_WEB_PORT:-5173}:${VITE_PORT:-5173}"   # Vite dev server
     environment:
       - PYTHONUNBUFFERED=1
       - FINANCE_APP_PORT=${FINANCE_APP_PORT:-8000}
@@ -33,8 +33,8 @@ services:
       - .:/app
       - ./data:/app/data
     ports:
-      - "8001:8001"   # Demo backend API
-      - "5174:5174"   # Demo Vite dev server
+      - "127.0.0.1:8001:8001"   # Demo backend API
+      - "127.0.0.1:5174:5174"   # Demo Vite dev server
     environment:
       - PYTHONUNBUFFERED=1
       - FINANCE_APP_MODE=demo
@@ -52,8 +52,8 @@ services:
       - .:/app
       - ./data:/app/data
     ports:
-      - "8002:8002"
-      - "5175:5175"
+      - "127.0.0.1:8002:8002"
+      - "127.0.0.1:5175:5175"
     environment:
       - PYTHONUNBUFFERED=1
       - FINANCE_APP_DATA_DIR=/app/data

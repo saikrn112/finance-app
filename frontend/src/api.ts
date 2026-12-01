@@ -172,6 +172,34 @@ export interface MerchantData {
   total: number
 }
 
+export type ChartResolution = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly'
+export interface TransactionDrilldown {
+  categories?: string[]
+  startDate: string
+  endDate: string
+  category: string | null
+}
+
+export interface ExpenseBucket {
+  period: string; start_date: string; end_date: string; partial: boolean
+  payments: number; credits: number; expense: number; count: number
+  category_payments: Record<string, number>; category_credits: Record<string, number>
+  categories: Record<string, number>
+  core_expense: number
+}
+
+export interface CategoryTrendYear {
+  year: number; start_date: string; end_date: string; first_date: string | null; last_date: string | null
+  starts_late: boolean; is_current: boolean
+}
+export interface CategoryTrendRow {
+  category: string; parent: string | null
+  values: { year: number; expense: number; payments: number; credits: number; count: number }[]
+}
+export interface CategoryTrendsData {
+  years: CategoryTrendYear[]; categories: CategoryTrendRow[]; totals: CategoryTrendRow['values']; currency: string; as_of: string
+}
+
 export interface TrendData {
   period: string
   total: number
@@ -460,6 +488,7 @@ export interface SidebarAccount {
   /** Newest transaction date covered by uploaded statements. */
   statements_through?: string | null
   /** When the shown balance was fetched; refreshed less often than transactions. */
+  balance_observed_at?: string | null
   balance_as_of?: string | null
   filter_source: string | null
   icon_url?: string
@@ -733,6 +762,8 @@ export const api = {
   getSummary: (start: string, end: string, accounts?: Set<string> | null, category?: string | null, currency?: string | null) => fetchJson<Summary>(`/analytics/summary?start_date=${start}&end_date=${end}${sourceParam(accounts)}${catParam(category)}${currencyParam(currency)}`),
   getByCategory: (start: string, end: string, accounts?: Set<string> | null, coreExpensesOnly?: boolean, includeRent = true, currency?: string | null) => fetchJson<CategoryData[]>(`/analytics/by-category?start_date=${start}&end_date=${end}${sourceParam(accounts)}${coreExpensesParam(coreExpensesOnly, includeRent)}${currencyParam(currency)}`),
   getByMerchant: (start: string, end: string, accounts?: Set<string> | null, category?: string | null, coreExpensesOnly?: boolean, includeRent = true, currency?: string | null) => fetchJson<MerchantData[]>(`/analytics/by-merchant?start_date=${start}&end_date=${end}${sourceParam(accounts)}${catParam(category)}${coreExpensesParam(coreExpensesOnly, includeRent)}${currencyParam(currency)}`),
+  getExpenseBuckets: (start: string, end: string, resolution: ChartResolution, accounts: Set<string> | null, category: string | null, core: boolean, rent: boolean, currency: string) => fetchJson<ExpenseBucket[]>(`/analytics/expense-buckets?start_date=${start}&end_date=${end}&resolution=${resolution}${sourceParam(accounts)}${catParam(category)}${coreExpensesParam(core, rent)}${currencyParam(currency)}`),
+  getCategoryTrends: (asOf: string, sameDates: boolean, accounts: Set<string> | null, core: boolean, rent: boolean, currency: string) => fetchJson<CategoryTrendsData>(`/analytics/category-trends?as_of=${asOf}&same_dates=${sameDates}${sourceParam(accounts)}${coreExpensesParam(core, rent)}${currencyParam(currency)}`),
   getTrends: (start: string, end: string, granularity: string | null, accounts?: Set<string> | null, category?: string | null, coreExpensesOnly?: boolean, includeRent = true, currency?: string | null) => fetchJson<TrendData[]>(`/analytics/trends?start_date=${start}&end_date=${end}&granularity=${granularity || 'monthly'}${sourceParam(accounts)}${catParam(category)}${coreExpensesParam(coreExpensesOnly, includeRent)}${currencyParam(currency)}`),
   getSubscriptions: (currency: string) => fetchJson<SubscriptionData[]>(`/analytics/subscriptions?currency=${encodeURIComponent(currency)}`),
   getRecurringCatalog: (start: string, end: string, currency: string) => fetchJson<RecurringCatalogResponse>(`/recurring/catalog?start_date=${start}&end_date=${end}${currencyParamRequired(currency)}`),
@@ -740,8 +771,12 @@ export const api = {
   getRecurringDetail: (id: string, currency: string) => fetchJson<RecurringDetail>(`/recurring/${id}?currency=${encodeURIComponent(currency)}`),
   getNetWorthTrackedHistory: (start: string, end: string, currency: string) => fetchJson<NetWorthTrackedHistory>(`/analytics/net-worth/tracked-history?start_date=${start}&end_date=${end}&currency=${encodeURIComponent(currency)}`),
   getSidebarAccounts: (currency: string) => fetchJson<{ accounts: SidebarAccount[]; exchange_rates: Array<{ from_currency: string; to: string; rate: number }> }>(`/sync/sidebar-accounts?currency=${encodeURIComponent(currency)}`),
-  getTransactions: (params: Record<string, string>) => {
-    const qs = new URLSearchParams(params).toString()
+  getTransactions: (params: Record<string, string | string[]>) => {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(params)) {
+      for (const item of Array.isArray(value) ? value : [value]) query.append(key, item)
+    }
+    const qs = query.toString()
     return fetchJson<{ transactions: Transaction[]; total: number }>(`/transactions/?${qs}`)
   },
   getTransactionCategoryOptions: () => fetchJson<{ categories: TransactionCategoryOption[] }>(`/transactions/category-options`),

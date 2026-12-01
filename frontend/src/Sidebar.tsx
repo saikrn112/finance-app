@@ -5,6 +5,7 @@ import { useFilterStore } from './store'
 import { formatCurrency } from './privacy'
 import { formatCompact } from './currency-config'
 import { useApiImage } from './useApiImage'
+import { formatDisplayDate, formatDisplayTimestamp, utcInstant } from './timeZone'
 
 interface ExchangeRate {
   from_currency: string
@@ -85,7 +86,7 @@ function AccountIcon({ account }: { account: SidebarAccount }) {
 
 
 function relativeTime(iso: string): string {
-  const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
+  const minutes = Math.max(0, Math.round((Date.now() - utcInstant(iso).getTime()) / 60000))
   if (minutes < 1) return 'just now'
   if (minutes < 60) return `${minutes} min ago`
   const hours = Math.round(minutes / 60)
@@ -94,14 +95,7 @@ function relativeTime(iso: string): string {
   return `${Math.round(hours / 24)} days ago`
 }
 
-function shortDate(isoDate: string): string {
-  // Date-only values are calendar dates, not instants: parse as local so "2026-01-31" is not
-  // shown as Jan 30 west of UTC.
-  const [y, m, d] = isoDate.slice(0, 10).split('-').map(Number)
-  const date = new Date(y, m - 1, d)
-  const sameYear = date.getFullYear() === new Date().getFullYear()
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })
-}
+const shortDate = formatDisplayDate
 
 /** Plaid accounts older than this are flagged: the daily pull should never leave one this stale. */
 const STALE_SYNC_HOURS = 48
@@ -111,14 +105,15 @@ const STALE_SYNC_HOURS = 48
  * linked account, the period the uploaded statements cover for a statement account.
  */
 function AccountFreshness({ account }: { account: SidebarAccount }) {
+  useFilterStore(s => s.displayTimeZone)
   let text: string | null = null
   let stale = false
   let title = ''
   if (account.connection_state === 'plaid' && account.plaid_synced_at) {
     text = `Synced ${relativeTime(account.plaid_synced_at)}`
-    stale = Date.now() - new Date(account.plaid_synced_at).getTime() > STALE_SYNC_HOURS * 3600 * 1000
-    title = `Transactions synced ${new Date(account.plaid_synced_at).toLocaleString()}` +
-      (account.balance_as_of ? `\nBalance as of ${shortDate(account.balance_as_of)}` : '')
+    stale = Date.now() - utcInstant(account.plaid_synced_at).getTime() > STALE_SYNC_HOURS * 3600 * 1000
+    title = `Transactions synced ${formatDisplayTimestamp(account.plaid_synced_at)}` +
+      (account.balance_as_of ? `\nBalance as of ${shortDate(account.balance_observed_at || account.balance_as_of)}` : '')
   } else if (account.statements_through) {
     text = `Statements to ${shortDate(account.statements_through)}`
     title = 'Latest transaction covered by uploaded statements'
@@ -214,6 +209,7 @@ export function Sidebar({
     group,
     items: accounts.filter((account) => account.group === group),
   })).filter((section) => section.items.length > 0)
+  useFilterStore(s => s.displayTimeZone)
   const netWorth = accounts
     .reduce((sum, account) => sum + (account.balance || 0), 0)
 
@@ -313,12 +309,12 @@ export function Sidebar({
                           ) : null}
                           {secondaryBalance !== null ? (
                             <span className="block truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                              Reported {fmt(secondaryBalance)}{account.balance_as_of ? ` · ${shortDate(account.balance_as_of)}` : ''}
+                              Reported {fmt(secondaryBalance)}{account.balance_as_of ? ` · ${shortDate(account.balance_observed_at || account.balance_as_of)}` : ''}
                             </span>
                           ) : null}
                           {(account.group === 'investment' || account.group === 'retirement') && account.snapshot_balance !== null ? (
                             <span className="block truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                              Reported {fmt(account.snapshot_balance)}{account.balance_as_of ? ` · ${shortDate(account.balance_as_of)}` : ''}
+                              Reported {fmt(account.snapshot_balance)}{account.balance_as_of ? ` · ${shortDate(account.balance_observed_at || account.balance_as_of)}` : ''}
                             </span>
                           ) : null}
                           {(account.group === 'investment' || account.group === 'retirement') && account.ledger_balance !== null ? (
@@ -330,7 +326,7 @@ export function Sidebar({
                         </span>
                       ) : null}
                       {expanded && discrepancy !== null && discrepancy > 1 ? (
-                        <span className="text-[10px] text-amber-400" title={`Posted ledger is ${fmt(discrepancy)} ${comparedLedger! > reportedPosition! ? 'higher' : 'lower'} than the reported balance${account.balance_as_of ? ` as of ${shortDate(account.balance_as_of)}` : ''}`}>⚠</span>
+                        <span className="text-[10px] text-amber-400" title={`Posted ledger is ${fmt(discrepancy)} ${comparedLedger! > reportedPosition! ? 'higher' : 'lower'} than the reported balance${account.balance_as_of ? ` as of ${shortDate(account.balance_observed_at || account.balance_as_of)}` : ''}`}>⚠</span>
                       ) : null}
                       {expanded && primaryBalance !== null ? (
                         <span className="text-[10px] font-medium" style={{ color: primaryBalance >= 0 ? 'var(--color-positive)' : 'var(--color-negative)' }}>

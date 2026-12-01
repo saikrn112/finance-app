@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { getTimeZonePreference, saveTimeZonePreference } from './timeZone'
+import type { FilterModel } from 'ag-grid-community'
 import { startOfWeek, endOfWeek, startOfMonth, endOfMonth, subWeeks, addWeeks, subMonths, addMonths, subYears, addYears, format, startOfDay } from 'date-fns'
 import { getDisplayCurrency, setDisplayCurrency as persistDisplayCurrency } from './currency'
 
@@ -20,7 +22,26 @@ function computeRange(g: Granularity, anchor: Date = todayDate()): { start: stri
   return { start: toStr(s), end: toStr(e) }
 }
 
+type FilterSelection = Pick<FilterState, 'granularity' | 'anchor' | 'startDate' | 'endDate' | 'category' | 'search' | 'accounts' | 'coreExpensesOnly' | 'includeRentInCoreExpenses' | 'ledgerFilters' | 'chartCategories'>
+
+function filterSelection(state: FilterState): FilterSelection {
+  return { granularity: state.granularity, anchor: new Date(state.anchor), startDate: state.startDate, endDate: state.endDate,
+    category: state.category, search: state.search, accounts: state.accounts ? new Set(state.accounts) : null,
+    coreExpensesOnly: state.coreExpensesOnly, includeRentInCoreExpenses: state.includeRentInCoreExpenses, ledgerFilters: structuredClone(state.ledgerFilters), chartCategories: state.chartCategories ? [...state.chartCategories] : null }
+}
+function selectionKey(state: FilterSelection) {
+  return JSON.stringify({ ...state, accounts: state.accounts ? [...state.accounts].sort() : null })
+}
+
 interface FilterState {
+  chartCategories: string[] | null
+  setChartCategories: (categories: string[] | null) => void
+  ledgerFilters: FilterModel
+  setLedgerFilters: (filters: FilterModel) => void
+  filterHistory: FilterSelection[]
+  updateFilterSelection: (selection: Partial<FilterSelection>) => void
+  backFilters: () => void
+  resetFilters: () => void
   granularity: Granularity
   anchor: Date
   startDate: string
@@ -28,6 +49,8 @@ interface FilterState {
   privacyMode: boolean
   coreExpensesOnly: boolean
   includeRentInCoreExpenses: boolean
+  displayTimeZone: string
+  setDisplayTimeZone: (value: string) => void
   displayCurrency: string
   dark: boolean
   setDark: (next: boolean) => void
@@ -52,16 +75,49 @@ interface FilterState {
 }
 
 export const useFilterStore = create<FilterState>((set, get) => {
-  const init = computeRange('monthly')
+  const init = computeRange('yearly')
+  let lastAction = ''
+  const updateSelection = (change: Partial<FilterSelection>, action = '') => {
+    const current = get()
+    const previous = filterSelection(current)
+    const next = { ...previous, ...change }
+    if (selectionKey(previous) === selectionKey(next)) return
+    next.accounts = next.accounts ? new Set(next.accounts) : null
+    next.ledgerFilters = structuredClone(next.ledgerFilters)
+    next.chartCategories = next.chartCategories ? [...next.chartCategories] : null
+    const coalesceSearch = action === 'search' && lastAction === 'search'
+    lastAction = action
+    set({ ...next, filterHistory: coalesceSearch ? current.filterHistory : [...current.filterHistory.slice(-49), previous] })
+  }
   return {
-    granularity: 'monthly' as Granularity,
+    chartCategories: null,
+    setChartCategories: (chartCategories) => updateSelection({ chartCategories }),
+    ledgerFilters: {},
+    setLedgerFilters: (ledgerFilters) => updateSelection({ ledgerFilters }),
+    filterHistory: [],
+    updateFilterSelection: updateSelection,
+    backFilters: () => {
+      const history = get().filterHistory
+      const previous = history.at(-1)
+      if (!previous) return
+      lastAction = ''
+      set({ ...previous, filterHistory: history.slice(0, -1) })
+    },
+    resetFilters: () => {
+      const anchor = todayDate()
+      const range = computeRange('alltime', anchor)
+      updateSelection({ category: null, search: '', accounts: null, coreExpensesOnly: false, chartCategories: null, ledgerFilters: {}, includeRentInCoreExpenses: true, granularity: 'alltime', anchor, startDate: range.start, endDate: range.end })
+    },
+    granularity: 'yearly' as Granularity,
     anchor: todayDate(),
     startDate: init.start,
     endDate: init.end,
     privacyMode: false,
-    coreExpensesOnly: false,
+    coreExpensesOnly: true,
     includeRentInCoreExpenses: true,
     dark: true,
+    displayTimeZone: getTimeZonePreference(),
+    setDisplayTimeZone: (value) => { saveTimeZonePreference(value); set({ displayTimeZone: value }) },
     displayCurrency: getDisplayCurrency(),
     category: null,
     search: '',
@@ -69,7 +125,7 @@ export const useFilterStore = create<FilterState>((set, get) => {
     setGranularity: (granularity) => {
       const anchor = todayDate()
       const { start, end } = computeRange(granularity, anchor)
-      set({ granularity, anchor, startDate: start, endDate: end })
+      updateSelection({ granularity, anchor, startDate: start, endDate: end })
     },
     stepBack: () => {
       let { granularity, anchor, startDate } = get()
@@ -82,7 +138,7 @@ export const useFilterStore = create<FilterState>((set, get) => {
       else next = subYears(anchor, 1)
       if (next < new Date('2022-01-01')) return
       const { start, end } = computeRange(granularity, next)
-      set({ granularity, anchor: next, startDate: start, endDate: end })
+      updateSelection({ granularity, anchor: next, startDate: start, endDate: end })
     },
     stepForward: () => {
       let { granularity, anchor, startDate } = get()
@@ -95,24 +151,24 @@ export const useFilterStore = create<FilterState>((set, get) => {
       else if (granularity === '6monthly') next = addMonths(anchor, 6)
       else next = addYears(anchor, 1)
       const { start, end } = computeRange(granularity, next)
-      set({ granularity, anchor: next, startDate: start, endDate: end })
+      updateSelection({ granularity, anchor: next, startDate: start, endDate: end })
     },
-    setCustomRange: (startDate, endDate) => set({ granularity: null, startDate, endDate }),
-    setCategory: (category) => set({ category }),
-    setSearch: (search) => set({ search }),
-    setAccounts: (accounts) => set({ accounts }),
-    setCoreExpensesOnly: (coreExpensesOnly) => set({ coreExpensesOnly }),
-    setIncludeRentInCoreExpenses: (includeRentInCoreExpenses) => set({ includeRentInCoreExpenses }),
+    setCustomRange: (startDate, endDate) => updateSelection({ granularity: null, startDate, endDate }),
+    setCategory: (category) => updateSelection({ category }),
+    setSearch: (search) => updateSelection({ search }, search ? 'search' : ''),
+    setAccounts: (accounts) => updateSelection({ accounts }),
+    setCoreExpensesOnly: (coreExpensesOnly) => updateSelection({ coreExpensesOnly }),
+    setIncludeRentInCoreExpenses: (includeRentInCoreExpenses) => updateSelection({ includeRentInCoreExpenses }),
     setDisplayCurrency: (displayCurrency) => { persistDisplayCurrency(displayCurrency); set({ displayCurrency }) },
     toggleAccount: (source) => {
       const { accounts } = get()
       if (!accounts) {
-        set({ accounts: new Set([source]) })
+        updateSelection({ accounts: new Set([source]) })
       } else {
         const next = new Set(accounts)
         if (next.has(source)) next.delete(source)
         else next.add(source)
-        set({ accounts: next.size === 0 ? null : next })
+        updateSelection({ accounts: next.size === 0 ? null : next })
         }
     },
     togglePrivacyMode: () => set((state) => ({ privacyMode: !state.privacyMode })),
@@ -128,7 +184,7 @@ export const useFilterStore = create<FilterState>((set, get) => {
       document.documentElement.classList.toggle('dark', next)
       return { dark: next }
     }),
-    clearFilters: () => set({ category: null, search: '', accounts: null, coreExpensesOnly: false }),
+    clearFilters: () => updateSelection({ category: null, search: '', accounts: null, coreExpensesOnly: false, chartCategories: null, ledgerFilters: {} }),
     canStepForward: () => {
       const { endDate, granularity } = get()
       if (granularity === 'alltime') return false

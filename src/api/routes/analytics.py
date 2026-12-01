@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, and_, literal
 from datetime import date, datetime, time, timedelta
-from typing import Optional
+from typing import Optional, Literal
 
 from src.models import get_db, Transaction, AccountSnapshot, ExchangeRate, SourceBalanceHistory
 from src.processing.subscriptions import detect_subscriptions, get_monthly_subscription_total
@@ -393,6 +393,138 @@ def get_by_merchant(
     results = [{"merchant": merchant, "total": round(total, 2)} for merchant, total in grouped.items()]
     results.sort(key=lambda item: item["total"], reverse=True)
     return results[:limit]
+
+
+@router.get("/expense-buckets")
+def get_expense_buckets(
+    db: Session = Depends(get_db),
+    start_date: date = Query(...),
+    end_date: date = Query(...),
+    resolution: Literal["daily", "weekly", "monthly", "quarterly", "yearly"] = "monthly",
+    source: Optional[str] = None,
+    category: Optional[str] = None,
+    core_expenses_only: bool = False,
+    include_rent: bool = True,
+    currency: str = Query(...),
+):
+    """Sum observed cash flows into calendar buckets; never interpolate history."""
+    import calendar
+    from fastapi import HTTPException
+    if end_date < start_date:
+        raise HTTPException(422, "The end date must not precede the start date.")
+    ensure_rates_fresh(db)
+    lr = latest_rate_subquery(db)
+    rates = {row[0]: float(row[1]) for row in db.query(lr.c.from_currency, lr.c.rate).filter(lr.c.to_currency == currency).all()}
+    base = _apply_source_filter(db.query(Transaction).filter(_effective_date_expr() >= start_date, _effective_date_expr() <= end_date), source)
+    matched, _ = _match_internal_transfer_ids(base.all())
+    rows = _apply_category_filter(base, category).all()
+    buckets = {}
+    for txn in rows:
+        if txn.id in matched or (core_expenses_only and not _core_expense_match(txn.category, float(txn._amount), include_rent)):
+            continue
+        when = _effective_date(txn)
+        if resolution == "daily":
+            begin = finish = when
+        elif resolution == "weekly":
+            begin = when - timedelta(days=when.weekday())
+            finish = begin + timedelta(days=6)
+        else:
+            month = 1 if resolution == "yearly" else ((when.month - 1) // 3 * 3 + 1) if resolution == "quarterly" else when.month
+            last_month = 12 if resolution == "yearly" else month + 2 if resolution == "quarterly" else month
+            begin = date(when.year, month, 1)
+            finish = date(when.year, last_month, calendar.monthrange(when.year, last_month)[1])
+        key = begin.isoformat()
+        if key not in buckets:
+            buckets[key] = {"period": key, "start_date": max(begin, start_date).isoformat(), "end_date": min(finish, end_date).isoformat(), "partial": begin < start_date or finish > min(end_date, date.today()), "payments": 0.0, "credits": 0.0, "expense": 0.0, "count": 0, "categories": {}, "category_payments": {}, "category_credits": {}, "core_expense": 0.0}
+        if txn.currency not in rates:
+            raise HTTPException(422, "An exchange rate is unavailable for this comparison.")
+        amount = float(txn._amount) * rates[txn.currency]
+        value = buckets[key]
+        value["payments"] += max(-amount, 0)
+        value["credits"] += max(amount, 0)
+        value["expense"] -= amount
+        value["count"] += 1
+        if _core_expense_match(txn.category, amount, include_rent):
+            value["core_expense"] -= amount
+        top = (txn.category or "Uncategorized").split("/", 1)[0]
+        value["categories"][top] = value["categories"].get(top, 0.0) - amount
+        for field, flow in (("category_payments", max(-amount, 0)), ("category_credits", max(amount, 0))):
+            value[field][top] = value[field].get(top, 0.0) + flow
+    for value in buckets.values():
+        for field in ("categories", "category_payments", "category_credits"):
+            value[field] = {name: round(amount, 2) for name, amount in sorted(value[field].items())}
+    return [{k: round(v, 2) if k in {"payments", "credits", "expense"} else v for k, v in value.items()} for _, value in sorted(buckets.items())]
+
+
+@router.get("/category-trends")
+def get_category_trends(
+    db: Session = Depends(get_db),
+    source: Optional[str] = None,
+    core_expenses_only: bool = False,
+    include_rent: bool = True,
+    same_dates: bool = False,
+    as_of: Optional[date] = None,
+    currency: str = Query(...),
+):
+    """Observed annual category cash flows, using the dashboard's expense semantics."""
+    import calendar
+    cutoff = as_of or date.today()
+    ensure_rates_fresh(db)
+    lr = latest_rate_subquery(db)
+    rates = {row[0]: float(row[1]) for row in db.query(lr.c.from_currency, lr.c.rate).filter(lr.c.to_currency == currency).all()}
+    query = _apply_source_filter(db.query(Transaction).filter(_effective_date_expr() <= cutoff), source)
+    observed = query.all()
+    if not observed:
+        return {"years": [], "categories": [], "totals": [], "currency": currency, "as_of": cutoff.isoformat()}
+    first = min(_effective_date(t) for t in observed)
+    by_year = defaultdict(list)
+    for txn in observed:
+        when = _effective_date(txn)
+        if same_dates and (when.month, when.day) > (cutoff.month, cutoff.day):
+            continue
+        by_year[when.year].append(txn)
+    years = []
+    annual_totals = []
+    totals = defaultdict(lambda: defaultdict(lambda: {"expense": 0.0, "payments": 0.0, "credits": 0.0, "count": 0}))
+    for year in range(first.year, cutoff.year + 1):
+        end = date(year, cutoff.month, min(cutoff.day, calendar.monthrange(year, cutoff.month)[1])) if same_dates or year == cutoff.year else date(year, 12, 31)
+        period = by_year[year]
+        dates = [_effective_date(t) for t in period]
+        years.append({"year": year, "start_date": f"{year}-01-01", "end_date": end.isoformat(),
+                      "first_date": min(dates).isoformat() if dates else None,
+                      "last_date": max(dates).isoformat() if dates else None,
+                      "starts_late": year == first.year and first > date(year, 1, 1),
+                      "is_current": year == cutoff.year})
+        matched, _ = _match_internal_transfer_ids(period)
+        annual = {"year": year, "expense": 0.0, "payments": 0.0, "credits": 0.0, "count": 0}
+        for txn in period:
+            if txn.id in matched or (core_expenses_only and not _core_expense_match(txn.category, float(txn._amount), include_rent)):
+                continue
+            # A missing conversion must never masquerade as a zero expense.
+            if txn.currency not in rates:
+                from fastapi import HTTPException
+                raise HTTPException(422, "An exchange rate is unavailable for this comparison.")
+            amount = float(txn._amount) * rates[txn.currency]
+            annual["expense"] -= amount
+            annual["payments"] += max(-amount, 0)
+            annual["credits"] += max(amount, 0)
+            annual["count"] += 1
+            category = txn.category or "Uncategorized"
+            keys = [category.split("/", 1)[0]]
+            if "/" in category:
+                keys.append(category)
+            for key in keys:
+                value = totals[key][year]
+                value["expense"] -= amount
+                value["payments"] += max(-amount, 0)
+                value["credits"] += max(amount, 0)
+                value["count"] += 1
+        annual_totals.append({k: round(v, 2) if k not in {"year", "count"} else v for k, v in annual.items()})
+    categories = [{"category": key, "parent": key.split("/", 1)[0] if "/" in key else None,
+                   "values": [{"year": year, **{k: round(v, 2) if k != "count" else v for k, v in value.items()}}
+                              for year, value in sorted(values.items())]}
+                  for key, values in sorted(totals.items())]
+    return {"years": years, "categories": categories, "totals": annual_totals, "currency": currency, "as_of": cutoff.isoformat()}
 
 
 @router.get("/trends")

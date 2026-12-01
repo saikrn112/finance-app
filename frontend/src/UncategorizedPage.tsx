@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type TransactionCategoryOption, type UncategorizedApplyResult, type UncategorizedReviewGroup } from './api'
 import { useFilterStore } from './store'
 import { formatCount, formatCurrency } from './privacy'
+import { invalidateTransactionViews } from './financeQueries'
 
 function splitCategory(category: string | null | undefined) {
   const normalized = category || 'Uncategorized'
@@ -110,15 +111,7 @@ export function UncategorizedPage({ onBack }: { onBack: () => void }) {
     }
   }, [availableSubcategories, subcategory, topCategory])
 
-  const invalidateFinanceViews = () => {
-    qc.invalidateQueries({ queryKey: ['uncategorized-review'] })
-    qc.invalidateQueries({ queryKey: ['transactions'] })
-    qc.invalidateQueries({ queryKey: ['summary'] })
-    qc.invalidateQueries({ queryKey: ['by-category'] })
-    qc.invalidateQueries({ queryKey: ['by-merchant'] })
-    qc.invalidateQueries({ queryKey: ['all-trends'] })
-    qc.invalidateQueries({ queryKey: ['getting-started', 'uncategorized'] })
-  }
+  const invalidateFinanceViews = () => invalidateTransactionViews(qc)
 
   const batchApplyMutation = useMutation({
     mutationFn: async () => {

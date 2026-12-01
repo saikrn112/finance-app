@@ -110,6 +110,31 @@ class TestTransactionsAPI:
         assert len(data["transactions"]) == 1
         assert data["transactions"][0]["category"] == "Groceries"
 
+    def test_chart_category_selection_filters_ledger_before_pagination(self, client, monkeypatch):
+        from src.api.routes import transactions
+        monkeypatch.setattr(transactions, "ensure_rates_fresh", lambda db: None)
+        web, Session = client
+        with Session() as db:
+            for key, when, category, source in [
+                ("insurance", date(2024, 8, 2), "Insurance/Auto", "synthetic_bank"),
+                ("dining", date(2024, 8, 3), "Dining/Restaurants", "synthetic_bank"),
+                ("prefix", date(2024, 8, 4), "InsuranceExtra", "synthetic_bank"),
+                ("other-date", date(2024, 9, 2), "Insurance/Auto", "synthetic_bank"),
+                ("other-source", date(2024, 8, 5), "Insurance/Auto", "other_bank"),
+            ]:
+                db.add(Transaction(source=source, source_id=key, date=when, amount=-25, merchant_raw="Synthetic chart ledger entry", category=category, currency="USD"))
+            db.commit()
+        params = [("currency", "USD"), ("start_date", "2024-08-01"), ("end_date", "2024-08-31"), ("source", "synthetic_bank"), ("categories", "Insurance"), ("categories", "Dining")]
+        result = web.get("/api/transactions/", params=params + [("limit", "1")]).json()
+        assert result["total"] == 2
+        assert len(result["transactions"]) == 1
+        assert result["transactions"][0]["category"] == "Dining/Restaurants"
+        single = web.get("/api/transactions/", params=[pair for pair in params if pair != ("categories", "Dining")]).json()
+        assert single["total"] == 1
+        assert single["transactions"][0]["category"] == "Insurance/Auto"
+        all_categories = web.get("/api/transactions/", params=[pair for pair in params if pair[0] != "categories"]).json()
+        assert all_categories["total"] == 3
+
     def test_list_transactions_filter_by_source(self, client_with_data):
         response = client_with_data.get("/api/transactions/?source=example_card&currency=USD")
         data = response.json()
@@ -907,6 +932,8 @@ class TestSyncAPI:
 
         sidebar = test_client.get("/api/sync/sidebar-accounts?currency=USD").json()
         sidebar_value = next(row["balance"] for row in sidebar["accounts"] if row["source"] == "Example Brokerage")
+        observed = next(row["balance_observed_at"] for row in sidebar["accounts"] if row["source"] == "Example Brokerage")
+        assert observed == "2026-07-12T12:00:00+00:00"
         net_worth = test_client.get(
             "/api/analytics/net-worth/tracked-history?start_date=2026-07-12&end_date=2026-07-12&currency=USD"
         ).json()
@@ -1586,3 +1613,154 @@ def test_investment_activity_reports_missing_access_without_fabricating_history(
     assert response.json()["investment_access_required"] is True
     assert response.json()["connection_id"] == connection_id
     assert response.json()["activity"] == []
+
+
+class TestCategoryYearTrends:
+    def test_category_trends_match_summary_and_preserve_refunds(self, client, monkeypatch):
+        from src.api.routes import analytics
+        from src.models import ExchangeRate
+        monkeypatch.setattr(analytics, "ensure_rates_fresh", lambda db: None)
+        web, Session = client
+        with Session() as db:
+            db.add(ExchangeRate(date=date.today(), from_currency="EUR", to_currency="USD", rate=2))
+            values = [
+                ("early", date(2022, 8, 1), -90, "Groceries", "USD"),
+                ("food", date(2023, 1, 5), -120, "Dining/Restaurants", "USD"),
+                ("refund", date(2023, 2, 5), 20, "Dining/Restaurants", "USD"),
+                ("rent", date(2023, 2, 5), -300, "Rent/Housing", "USD"),
+                ("salary", date(2023, 2, 5), 1000, "Salary/Paycheck", "USD"),
+                ("remit", date(2023, 2, 5), -500, "Remittance", "USD"),
+                ("foreign", date(2023, 2, 5), -10, "Dining/Restaurants", "EUR"),
+                ("december", date(2023, 12, 5), -50, "Personal/Education", "USD"),
+                ("yearafter", date(2024, 2, 5), -160, "Dining/Restaurants", "USD"),
+                ("future", date(2024, 12, 5), -999, "Shopping", "USD"),
+            ]
+            for key, when, amount, category, currency in values:
+                db.add(Transaction(source="example_bank", source_id=key, date=when, amount=amount, merchant_raw="Synthetic entry", category=category, currency=currency))
+            db.add(Transaction(source="example_card", source_id="other", date=date(2023, 2, 1), amount=-777, merchant_raw="Other source", category="Dining"))
+            db.commit()
+        params = {"currency": "USD", "source": "example_bank", "as_of": "2024-11-06", "core_expenses_only": True, "include_rent": False}
+        response = web.get("/api/analytics/category-trends", params=params)
+        assert response.status_code == 200
+        data = response.json()
+        assert [y["year"] for y in data["years"]] == [2022, 2023, 2024]
+        assert data["years"][0]["starts_late"] is True
+        assert data["years"][-1]["is_current"] is True
+        assert not any(r["category"] in {"Rent", "Salary", "Remittance", "Shopping"} for r in data["categories"])
+        dining = next(r for r in data["categories"] if r["category"] == "Dining")
+        value = next(v for v in dining["values"] if v["year"] == 2023)
+        assert value == {"year": 2023, "expense": 120, "payments": 140, "credits": 20, "count": 3}
+        child = next(r for r in data["categories"] if r["category"] == "Dining/Restaurants")
+        assert child["parent"] == "Dining" and child["values"][0] == value
+        for year in data["years"]:
+            summary = web.get("/api/analytics/summary", params={"currency": "USD", "source": "example_bank", "start_date": year["start_date"], "end_date": year["end_date"]}).json()
+            total = sum(v["expense"] for row in data["categories"] if row["parent"] is None for v in row["values"] if v["year"] == year["year"])
+            assert total == summary["core_spending_excluding_rent"]
+        same = web.get("/api/analytics/category-trends", params={**params, "same_dates": True}).json()
+        assert not any(row["category"] == "Personal" for row in same["categories"])
+        assert same["years"][1]["end_date"] == "2023-11-06"
+        rent = web.get("/api/analytics/category-trends", params={**params, "include_rent": True}).json()
+        assert next(r for r in rent["categories"] if r["category"] == "Rent")["values"][0]["expense"] == 300
+        with Session() as db:
+            assert db.query(Transaction).count() == 11
+
+    def test_category_trends_empty_and_required_currency(self, client, monkeypatch):
+        from src.api.routes import analytics
+        monkeypatch.setattr(analytics, "ensure_rates_fresh", lambda db: None)
+        web, _ = client
+        assert web.get("/api/analytics/category-trends").status_code == 422
+        response = web.get("/api/analytics/category-trends", params={"currency": "USD"})
+        assert response.status_code == 200
+        assert response.json()["years"] == [] and response.json()["categories"] == []
+
+    def test_category_trends_use_authorized_year_and_leap_cutoff(self, client, monkeypatch):
+        from src.api.routes import analytics
+        monkeypatch.setattr(analytics, "ensure_rates_fresh", lambda db: None)
+        web, Session = client
+        with Session() as db:
+            db.add(Transaction(source="example_bank", source_id="authorized", date=date(2024, 1, 2), authorized_date=date(2023, 12, 31), amount=-25, merchant_raw="Synthetic authorized entry", category="Groceries", currency="USD"))
+            db.add(Transaction(source="example_bank", source_id="leap", date=date(2024, 2, 29), amount=-30, merchant_raw="Synthetic leap entry", category="Groceries", currency="USD"))
+            db.commit()
+        full = web.get("/api/analytics/category-trends", params={"currency": "USD", "as_of": "2024-02-29"}).json()
+        assert full["categories"][0]["values"][0]["year"] == 2023
+        same = web.get("/api/analytics/category-trends", params={"currency": "USD", "as_of": "2024-02-29", "same_dates": True}).json()
+        assert same["years"][0]["end_date"] == "2023-02-28"
+        assert same["categories"][0]["values"] == [{"year": 2024, "expense": 30, "payments": 30, "credits": 0, "count": 1}]
+
+
+class TestExpenseBucketResolution:
+    def test_resolution_accumulates_and_preserves_net_refunds(self, client, monkeypatch):
+        from src.api.routes import analytics
+        monkeypatch.setattr(analytics, 'ensure_rates_fresh', lambda db: None)
+        web, Session = client
+        with Session() as db:
+            for key, when, amount, category in [
+                ('one', date(2024, 1, 2), -40, 'Dining'),
+                ('two', date(2024, 1, 3), -60, 'Dining'),
+                ('refund', date(2024, 1, 4), 15, 'Dining'),
+                ('feb', date(2024, 2, 1), -25, 'Dining'),
+                ('rent', date(2024, 2, 1), -300, 'Rent/Housing'),
+                ('salary', date(2024, 2, 1), 1000, 'Salary/Paycheck'),
+            ]:
+                db.add(Transaction(source='example_bank', source_id=key, date=when, amount=amount, merchant_raw='Synthetic chart entry', category=category, currency='USD'))
+            db.commit()
+        params = {'start_date': '2024-01-01', 'end_date': '2024-12-31', 'core_expenses_only': True, 'include_rent': False, 'currency': 'USD'}
+        for resolution, expected_count in [('daily', 4), ('weekly', 2), ('monthly', 2), ('quarterly', 1), ('yearly', 1)]:
+            response = web.get('/api/analytics/expense-buckets', params={**params, 'resolution': resolution})
+            assert response.status_code == 200
+            values = response.json()
+            assert len(values) == expected_count
+            assert sum(v['payments'] for v in values) == 125
+            assert sum(v['credits'] for v in values) == 15
+            assert sum(v['expense'] for v in values) == 110
+        monthly = web.get('/api/analytics/expense-buckets', params={**params, 'resolution': 'monthly'}).json()
+        assert monthly[0]['expense'] == 85 and monthly[0]['count'] == 3
+        assert monthly[0]['start_date'] == '2024-01-01' and monthly[0]['end_date'] == '2024-01-31'
+        clipped = web.get('/api/analytics/expense-buckets', params={**params, 'start_date': '2024-01-03', 'end_date': '2024-01-04'}).json()
+        assert clipped[0]['partial'] is True and clipped[0]['expense'] == 45
+        assert clipped[0]['start_date'] == '2024-01-03' and clipped[0]['end_date'] == '2024-01-04'
+        assert web.get('/api/analytics/expense-buckets', params={**params, 'resolution': 'invalid'}).status_code == 422
+        assert web.get('/api/analytics/expense-buckets', params={**params, 'end_date': '2023-01-01'}).status_code == 422
+        empty = web.get('/api/analytics/expense-buckets', params={**params, 'source': 'absent'}).json()
+        assert empty == []
+
+
+class TestExpenseBucketCategories:
+    def test_all_category_series_obey_filters_and_reconcile(self, client, monkeypatch):
+        from src.api.routes import analytics
+        monkeypatch.setattr(analytics, 'ensure_rates_fresh', lambda db: None)
+        web, Session = client
+        with Session() as db:
+            for key, when, amount, category, source in [
+                ('meal', date(2024, 1, 2), -40, 'Dining/Restaurants', 'example_bank'),
+                ('refund', date(2024, 1, 3), 10, 'Dining/Restaurants', 'example_bank'),
+                ('food', date(2024, 1, 5), -25, 'Groceries', 'example_bank'),
+                ('rent', date(2024, 2, 2), -300, 'Rent/Housing', 'example_bank'),
+                ('pay', date(2024, 2, 3), 1000, 'Salary/Paycheck', 'example_bank'),
+                ('other', date(2024, 1, 2), -50, 'Health', 'other_bank'),
+                ('outside', date(2023, 12, 2), -75, 'Shopping', 'example_bank'),
+            ]:
+                db.add(Transaction(source=source, source_id=key, date=when, amount=amount, merchant_raw='Synthetic category chart', category=category, currency='USD'))
+            db.commit()
+        params = {'start_date': '2024-01-01', 'end_date': '2024-12-31', 'source': 'example_bank', 'currency': 'USD'}
+        for resolution in ['daily', 'weekly', 'monthly', 'quarterly', 'yearly']:
+            values = web.get('/api/analytics/expense-buckets', params={**params, 'resolution': resolution}).json()
+            assert all(abs(sum(v['categories'].values()) - v['expense']) < .01 for v in values)
+            assert all(abs(sum(v['category_payments'].values()) - v['payments']) < .01 for v in values)
+            assert all(abs(sum(v['category_credits'].values()) - v['credits']) < .01 for v in values)
+            assert sum(v['category_payments'].get('Dining', 0) for v in values) == 40
+            assert sum(v['category_credits'].get('Dining', 0) for v in values) == 10
+
+            totals = {}
+            for value in values:
+                for name, amount in value['categories'].items():
+                    totals[name] = totals.get(name, 0) + amount
+            assert totals == {'Dining': 30, 'Groceries': 25, 'Rent': 300, 'Salary': -1000}
+            assert round(sum(v['core_expense'] for v in values), 2) == 355
+        core = web.get('/api/analytics/expense-buckets', params={**params, 'core_expenses_only': True, 'include_rent': False}).json()
+        assert len(core) == 1 and core[0]['categories'] == {'Dining': 30, 'Groceries': 25}
+        assert core[0]['core_expense'] == 55
+        selected = web.get('/api/analytics/expense-buckets', params={**params, 'category': 'Dining'}).json()
+        assert len(selected) == 1 and selected[0]['categories'] == {'Dining': 30}
+        clipped = web.get('/api/analytics/expense-buckets', params={**params, 'start_date': '2024-01-03', 'end_date': '2024-01-03'}).json()
+        assert clipped[0]['categories'] == {'Dining': -10}

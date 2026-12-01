@@ -600,7 +600,8 @@ would overwrite whichever side happens to be newer, which is exactly what sync e
 
 ## Current native controls and isolated demo verification
 
-The native toolbar and Go menu retain the shared web data views. File → Refresh Banks
+The Go menu retains the shared web data views. Navigation and sync actions are omitted
+from the title-bar toolbar. File → Refresh Banks
 (⌘S) requests provider updates; File → Sync Devices Now (⇧⌘S) exchanges records through
 the existing device sync engine. FinanceApp → Device Sync shows local last-success/error
 state and provides an explicit opt-in consent before enabling cloud sync. It remains paused

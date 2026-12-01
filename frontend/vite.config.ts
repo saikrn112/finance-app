@@ -8,7 +8,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss()],
     server: {
-      host: '0.0.0.0',
+      host: '127.0.0.1',
       port: Number(process.env.VITE_PORT || env.VITE_PORT || 5173),
       allowedHosts: ['app-replay'],
       watch: { usePolling: true, interval: 1000 },
